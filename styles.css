@@ -1,0 +1,7 @@
+/* Instagram Scroll Enhancer - Content Script Styles */
+/* These styles are injected into instagram.com */
+
+/* Prevent momentum scrolling issues on the page */
+body.instagram-scroll-enhancer-active {
+  scroll-behavior: auto;
+}
