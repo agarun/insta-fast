@@ -375,20 +375,25 @@
       const articleElement = target.closest('article');
       if (articleElement) {
         // Check if this post has a carousel
-        const hasCarousel =
-          articleElement.querySelector(
-            'button[aria-label*="Next"], button[aria-label*="next"]'
-          ) !== null ||
-          articleElement.querySelector(
-            'button[aria-label*="Go back"], button[aria-label*="go back"]'
-          ) !== null;
+        const nextBtn = articleElement.querySelector('button[aria-label*="Next"], button[aria-label*="next"]');
+        const backBtn = articleElement.querySelector('button[aria-label*="Go back"], button[aria-label*="go back"]');
+        const btn = nextBtn || backBtn;
 
-        if (hasCarousel) {
-          // Check if hovering over the image area
-          const isOnImage =
-            target.tagName === 'IMG' ||
-            target.closest('div[role="button"]') ||
-            target.closest('ul[class*="x1n2onr6"]'); // Common carousel container class
+        if (btn) {
+          let isOnImage = false;
+          
+          // 1. Check if hovering within the carousel container (wrapper of the buttons)
+          if (btn.parentElement && btn.parentElement.contains(target)) {
+            isOnImage = true;
+          }
+          
+          // 2. Check common Instagram image wrappers or direct IMG tag
+          if (!isOnImage) {
+            isOnImage = target.tagName === 'IMG' ||
+              target.closest('div._aagu') !== null ||
+              target.closest('div._aagv') !== null ||
+              target.closest('li[style*="transform"]') !== null;
+          }
 
           if (isOnImage) {
             return articleElement;
