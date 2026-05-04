@@ -98,9 +98,39 @@
   }
 
   function handleMouseOver(e) {
+    // Prefer article (homepage feed), then dialog (modal popups)
     const article = e.target.closest('article');
-    if (article && posts.includes(article)) {
+    if (article) {
       hoveredPost = article;
+      return;
+    }
+    const dialog = e.target.closest('div[role="dialog"]');
+    if (dialog) {
+      hoveredPost = dialog;
+      return;
+    }
+    // DM pages: match the clickable media container
+    if (window.location.pathname.includes('/direct/')) {
+      const dmMedia = e.target.closest('div[role="button"]');
+      if (dmMedia && dmMedia.querySelector('img')) {
+        hoveredPost = dmMedia;
+        return;
+      }
+    }
+    // Fallback for /p/ and /reel/ pages: overlay divs may sit outside the
+    // article DOM tree, so grab the page's sole article or main element
+    if (window.location.pathname.match(/^\/(p|reel)\//)) {
+      const mainArticle = document.querySelector('article');
+      if (mainArticle) {
+        hoveredPost = mainArticle;
+        return;
+      }
+      // Some /p/ pages (especially videos) have no <article> at all
+      const mainEl = document.querySelector('main[role="main"]') || document.querySelector('main');
+      if (mainEl) {
+        hoveredPost = mainEl;
+        return;
+      }
     }
   }
 
@@ -115,11 +145,11 @@
     if (matchesHotkey(e, hotkeys.toggleExtension)) {
       e.preventDefault();
       toggleExtension();
-    } else if (settings.extensionEnabled && isOnHomepage()) {
-      if (matchesHotkey(e, hotkeys.prevPost)) {
+    } else if (settings.extensionEnabled) {
+      if (isOnHomepage() && matchesHotkey(e, hotkeys.prevPost)) {
         e.preventDefault();
         navigatePost(-1);
-      } else if (matchesHotkey(e, hotkeys.nextPost)) {
+      } else if (isOnHomepage() && matchesHotkey(e, hotkeys.nextPost)) {
         e.preventDefault();
         navigatePost(1);
       } else if (matchesHotkey(e, hotkeys.prevSlide)) {
@@ -185,27 +215,324 @@
     navigateSlide(hoveredPost, direction);
   }
 
+  /**
+   * Extract the author username from a post container.
+   * Searches the post's <header> for profile picture alt text first,
+   * then falls back to profile links and alt text on the main image.
+   */
+  function extractAuthorName(container) {
+    const authors = [];
+
+    // Strategy 1: Look in the post header for profile pictures
+    const header = container.querySelector('header');
+    if (header) {
+      const profileImgs = header.querySelectorAll('img[alt*="profile picture"]');
+      profileImgs.forEach((img) => {
+        const match = img.alt.match(/^(.+?)'s profile picture/);
+        if (match && !authors.includes(match[1])) {
+          authors.push(match[1]);
+        }
+      });
+    }
+
+    // Strategy 2: Look for profile links in the header or container
+    if (authors.length === 0) {
+      const searchArea = header || container;
+      const links = searchArea.querySelectorAll('a[href]');
+      for (const link of links) {
+        const href = link.getAttribute('href');
+        if (href && href.match(/^\/[a-zA-Z0-9_.]+\/$/) &&
+            !href.includes('/p/') && !href.includes('/reel/') &&
+            !href.includes('/direct/') && !href.includes('/explore/')) {
+          const username = href.replace(/\//g, '');
+          if (username && !authors.includes(username)) {
+            authors.push(username);
+            break;
+          }
+        }
+      }
+    }
+
+    // Strategy 3: Parse the alt text of the main image
+    if (authors.length === 0) {
+      const imgs = container.querySelectorAll('img');
+      for (const img of imgs) {
+        const alt = img.getAttribute('alt') || '';
+        const byMatch = alt.match(/(?:Photo|Video)(?: shared)? by ([\w._]+)/i);
+        if (byMatch && byMatch[1]) {
+          authors.push(byMatch[1]);
+          break;
+        }
+      }
+    }
+
+    // Strategy 4: DM context — walk up from the container to find the
+    // sender's profile picture or a profile link nearby
+    if (authors.length === 0 && window.location.pathname.includes('/direct/')) {
+      let parent = container.parentElement;
+      for (let i = 0; i < 8 && parent && parent !== document.body; i++) {
+        // Check for a profile picture
+        const profileImg = parent.querySelector('img[alt*="profile picture"]');
+        if (profileImg) {
+          const match = profileImg.alt.match(/^(.+?)'s profile picture/);
+          if (match) {
+            authors.push(match[1]);
+            break;
+          }
+        }
+        // Check for a profile link
+        const profileLink = parent.querySelector('a[href]');
+        if (profileLink) {
+          const href = profileLink.getAttribute('href');
+          if (href && href.match(/^\/[a-zA-Z0-9_.]+\/$/) &&
+              !href.includes('/p/') && !href.includes('/reel/') &&
+              !href.includes('/direct/') && !href.includes('/explore/')) {
+            const username = href.replace(/\//g, '');
+            if (username) {
+              authors.push(username);
+              break;
+            }
+          }
+        }
+        parent = parent.parentElement;
+      }
+    }
+
+    return authors.length > 0 ? authors.join('_') : 'instagram';
+  }
+
+  /**
+   * Extract the post shortcode from the URL or from links inside a container.
+   */
+  function findShortcode(container) {
+    const pathMatch = window.location.pathname.match(/^\/(p|reel)\/([^/]+)/);
+    if (pathMatch) return pathMatch[2];
+
+    if (container) {
+      const links = container.querySelectorAll('a[href]');
+      for (const link of links) {
+        const m = link.getAttribute('href').match(/\/(p|reel)\/([^/]+)/);
+        if (m) return m[2];
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Convert Instagram shortcode to numeric media ID.
+   */
+  function shortcodeToMediaId(shortcode) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    let id = BigInt(0);
+    for (const char of shortcode) {
+      id = id * BigInt(64) + BigInt(alphabet.indexOf(char));
+    }
+    return id.toString();
+  }
+
+  async function fetchVideoUrl(shortcode) {
+    if (!shortcode) return null;
+
+    const headers = {
+      'X-IG-App-ID': '936619743392459',
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+
+    // 1. Primary: /api/v1/media/{id}/info/ (same API Instagram's frontend uses)
+    try {
+      const mediaId = shortcodeToMediaId(shortcode);
+      const resp = await fetch(`https://www.instagram.com/api/v1/media/${mediaId}/info/`, {
+        headers,
+        credentials: 'include',
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const item = data?.items?.[0];
+        if (item?.video_versions?.length > 0) {
+          return item.video_versions[0].url;
+        }
+      }
+    } catch (e) {
+      console.error('fetchVideoUrl media/info failed:', e);
+    }
+
+    // 2. Fallback: ?__a=1&__d=dis with proper headers
+    try {
+      const resp = await fetch(`https://www.instagram.com/p/${shortcode}/?__a=1&__d=dis`, {
+        headers,
+        credentials: 'include',
+      });
+      if (resp.ok) {
+        const text = await resp.text();
+        try {
+          const data = JSON.parse(text);
+          const item = data?.items?.[0];
+          if (item?.video_versions?.length > 0) return item.video_versions[0].url;
+          const media = data?.graphql?.shortcode_media;
+          if (media?.video_url) return media.video_url;
+        } catch (_) {
+          const m = text.match(/"video_url"\s*:\s*"(https?:[^"]+)"/);
+          if (m) return m[1].replace(/\\u0026/g, '&').replace(/\\\//g, '/');
+        }
+      }
+    } catch (e) {
+      console.error('fetchVideoUrl __a=1 failed:', e);
+    }
+
+    // 3. Last resort: embed page
+    try {
+      const resp = await fetch(`https://www.instagram.com/p/${shortcode}/embed/captioned/`, {
+        credentials: 'include',
+      });
+      if (resp.ok) {
+        const html = await resp.text();
+        const m = html.match(/"video_url"\s*:\s*"([^"]+)"/);
+        if (m) return m[1].replace(/\\u0026/g, '&').replace(/\\\//g, '/');
+      }
+    } catch (e) {
+      console.error('fetchVideoUrl embed failed:', e);
+    }
+
+    return null;
+  }
+
+  /**
+   * Helper to determine if a media element is truly visible (handling carousel clipping).
+   */
+  function isMediaInView(element) {
+    if (!isElementVisible(element)) return false;
+
+    // If inside a carousel, verify it is the horizontally visible slide
+    const ul = element.closest('ul');
+    if (ul) {
+      // Find the clipping container (overflow:hidden) above the <ul>
+      let clipRect = null;
+      let current = ul.parentElement;
+      while (current && current !== document.body) {
+        const style = window.getComputedStyle(current);
+        if (style.overflow === 'hidden' || style.overflowX === 'hidden') {
+          clipRect = current.getBoundingClientRect();
+          break;
+        }
+        current = current.parentElement;
+      }
+
+      // Fallback: use the ul's parent as the clipping boundary
+      if (!clipRect && ul.parentElement) {
+        clipRect = ul.parentElement.getBoundingClientRect();
+      }
+
+      if (clipRect) {
+        const elRect = element.getBoundingClientRect();
+        const overlap = Math.max(0,
+          Math.min(clipRect.right, elRect.right) - Math.max(clipRect.left, elRect.left)
+        );
+        // Return false if less than 50% of the media width is visible
+        if (overlap < elRect.width * 0.5) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   async function downloadCurrentImage() {
-    if (!hoveredPost) {
+    let container = hoveredPost;
+
+    // Auto-detect on /p/ and /reel/ pages (handles refresh where mouse hasn't moved)
+    if (!container && window.location.pathname.match(/^\/(p|reel)\//)) {
+      container = document.querySelector('article')
+              || document.querySelector('main[role="main"]')
+              || document.querySelector('main');
+    }
+
+    if (!container) {
       showNotification('No post hovered');
       return;
     }
 
+    // When the container is <main>, we need to exclude recommendation thumbnails
+    const isBroadContainer = container.tagName === 'MAIN';
+
     try {
-      // Find the highest resolution image in the hovered post
-      const images = hoveredPost.querySelectorAll('img');
+      // Find the highest resolution image in the container
+      const images = container.querySelectorAll('img');
       let highestResImage = null;
       let maxResolution = 0;
 
       for (const img of images) {
-        // Skip small images (like profile pictures)
+        // Skip small images (like profile pictures / icons, usually 150px)
         if (img.naturalWidth < 200 || img.naturalHeight < 200) continue;
 
-        const resolution = img.naturalWidth * img.naturalHeight;
-        if (resolution > maxResolution) {
-          maxResolution = resolution;
-          highestResImage = img;
+        // Skip recommendation grid thumbnails (they sit inside <a href="/p/..."> links)
+        if (isBroadContainer && img.closest('a[href*="/p/"], a[href*="/reel/"]')) continue;
+
+        // Skip profile pictures / avatars
+        if (img.alt && img.alt.includes('profile picture')) continue;
+
+        if (isMediaInView(img)) {
+          const resolution = img.naturalWidth * img.naturalHeight;
+          if (resolution > maxResolution) {
+            maxResolution = resolution;
+            highestResImage = img;
+          }
         }
+      }
+
+      // Check for a visible video element
+      let targetVideo = null;
+      const videos = container.querySelectorAll('video');
+      for (const vid of videos) {
+        if (isBroadContainer && vid.closest('a[href*="/p/"], a[href*="/reel/"]')) continue;
+        if (isMediaInView(vid)) {
+          targetVideo = vid;
+          break;
+        }
+      }
+
+      const authorNames = extractAuthorName(container);
+      const timestamp = Date.now();
+
+      // If a video is visible, ALWAYS try to download the video — never fall through to images
+      if (targetVideo) {
+        let videoUrl = null;
+
+        // 1. Direct non-blob src
+        if (targetVideo.src && !targetVideo.src.startsWith('blob:')) {
+          videoUrl = targetVideo.src;
+        }
+
+        // 2. Blob src — use Instagram API to get the real video URL
+        if (!videoUrl) {
+          const shortcode = findShortcode(container);
+          if (shortcode) {
+            showNotification('Fetching video URL...');
+            videoUrl = await fetchVideoUrl(shortcode);
+          }
+        }
+
+        if (videoUrl) {
+          const filename = `${authorNames}_${timestamp}.mp4`;
+          try {
+            const response = await fetch(videoUrl);
+            const blob = await response.blob();
+            const blobUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 100);
+            showNotification('Video downloaded');
+          } catch (err) {
+            console.error('Video download failed:', err);
+            showNotification('Video download failed');
+          }
+        } else {
+          showNotification('Could not find video URL');
+        }
+        return; // NEVER fall through to image download for videos
       }
 
       if (!highestResImage) {
@@ -213,12 +540,11 @@
         return;
       }
 
-      // Get the highest quality src
+      // Get the highest quality src from srcset
       const srcset = highestResImage.srcset;
       let imageUrl = highestResImage.src;
 
       if (srcset) {
-        // Parse srcset to find the highest resolution
         const sources = srcset.split(',').map((s) => s.trim());
         let maxWidth = 0;
 
@@ -242,9 +568,7 @@
       const blob = await response.blob();
       const blobUrl = URL.createObjectURL(blob);
 
-      // Extract a filename from the post (use timestamp as fallback)
-      const timestamp = Date.now();
-      const filename = `instagram_${timestamp}.jpg`;
+      const filename = `${authorNames}_${timestamp}.jpg`;
 
       // Create download link
       const a = document.createElement('a');
@@ -330,24 +654,39 @@
   function handleWheel(e) {
     if (!settings.extensionEnabled) return;
 
-    // Only work on the homepage
-    if (!isOnHomepage()) return;
-
     // Only handle vertical scrolling
     if (Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
 
-    // Check if we're in a modal or popup
-    if (isInModal(e.target)) return;
-
-    // Check if we should handle slideshow navigation first
+    // Check if we should handle slideshow navigation first (works globally)
     if (settings.scrollSlides !== 'never') {
-      const slideTarget = getSlideNavigationTarget(e.target);
-      if (slideTarget) {
-        e.preventDefault();
-        handleSlideScroll(slideTarget, e.deltaY);
-        return;
+      if (getSlideNavigationTarget(e.target)) {
+        // On the homepage, only slide-scroll the currently centered post
+        // to avoid accidentally scrolling a different post's carousel
+        if (isOnHomepage()) {
+          updatePostsList();
+          const currentIndex = findCurrentPostIndex();
+          const centeredPost = posts[currentIndex];
+          const targetArticle = e.target.closest('article');
+          if (targetArticle && centeredPost && targetArticle !== centeredPost) {
+            // Target is a different post's carousel — fall through to post nav
+          } else {
+            e.preventDefault();
+            handleSlideScroll(e.target, e.deltaY);
+            return;
+          }
+        } else {
+          e.preventDefault();
+          handleSlideScroll(e.target, e.deltaY);
+          return;
+        }
       }
     }
+
+    // Only do vertical post-to-post navigation on the homepage feed
+    if (!isOnHomepage()) return;
+
+    // Check if we're in a modal or popup
+    if (isInModal(e.target)) return;
 
     // Handle post navigation
     e.preventDefault();
@@ -356,7 +695,6 @@
 
   function getSlideNavigationTarget(target) {
     if (settings.scrollSlides === 'arrows') {
-      // Check if hovering over navigation arrows - use case-insensitive matching
       const arrowButton = target.closest('button');
       if (arrowButton) {
         const ariaLabel = arrowButton.getAttribute('aria-label') || '';
@@ -368,77 +706,74 @@
           labelLower.includes('go to previous') ||
           labelLower.includes('go back')
         ) {
-          return arrowButton.closest('article');
+          return true;
         }
       }
     } else if (settings.scrollSlides === 'image') {
-      const articleElement = target.closest('article');
-      if (articleElement) {
-        // Check if this post has a carousel
-        const nextBtn = articleElement.querySelector('button[aria-label*="Next"], button[aria-label*="next"]');
-        const backBtn = articleElement.querySelector('button[aria-label*="Go back"], button[aria-label*="go back"]');
+      if (target.tagName === 'IMG' ||
+          target.closest('div._aagu') !== null ||
+          target.closest('div._aagv') !== null ||
+          target.closest('li[style*="transform"]') !== null) {
+        return true;
+      }
+      
+      // Check if hovering inside the carousel area of an article or dialog
+      const container = target.closest('article') || target.closest('div[role="dialog"]');
+      if (container) {
+        const nextBtn = container.querySelector('button[aria-label*="Next"], button[aria-label*="next"]');
+        const backBtn = container.querySelector('button[aria-label*="Go back"], button[aria-label*="go back"]');
         const btn = nextBtn || backBtn;
-
-        if (btn) {
-          let isOnImage = false;
-          
-          // 1. Check if hovering within the carousel container (wrapper of the buttons)
-          if (btn.parentElement && btn.parentElement.contains(target)) {
-            isOnImage = true;
-          }
-          
-          // 2. Check common Instagram image wrappers or direct IMG tag
-          if (!isOnImage) {
-            isOnImage = target.tagName === 'IMG' ||
-              target.closest('div._aagu') !== null ||
-              target.closest('div._aagv') !== null ||
-              target.closest('li[style*="transform"]') !== null;
-          }
-
-          if (isOnImage) {
-            return articleElement;
+        if (btn && btn.parentElement && btn.parentElement.contains(target)) {
+          if (btn.parentElement !== container) {
+            return true;
           }
         }
       }
     }
-    return null;
+    return false;
   }
 
-  function handleSlideScroll(postElement, deltaY) {
+  function handleSlideScroll(targetElement, deltaY) {
     if (isSlideScrolling) return;
 
-    // Debounce slide navigation
     clearTimeout(slideDebounceTimeout);
     slideDebounceTimeout = setTimeout(() => {
       const direction = deltaY > 0 ? 'next' : 'prev';
-      navigateSlide(postElement, direction);
+      navigateSlide(targetElement, direction);
     }, 50);
   }
 
-  function navigateSlide(postElement, direction) {
+  function navigateSlide(startElement, direction) {
     isSlideScrolling = true;
 
-    // Find navigation buttons with more flexible selectors
-    const allButtons = postElement.querySelectorAll('button[aria-label]');
     let targetButton = null;
-
-    for (const button of allButtons) {
-      const label = (button.getAttribute('aria-label') || '').toLowerCase();
-
-      if (direction === 'next') {
-        if (label.includes('next') && !label.includes('previous')) {
-          targetButton = button;
-          break;
+    let current = startElement;
+    
+    // Walk up the DOM tree to find the tightest scoped navigation button
+    while (current && current !== document.body) {
+      const buttons = current.querySelectorAll ? Array.from(current.querySelectorAll('button[aria-label]')) : [];
+      
+      for (const button of buttons) {
+        const label = (button.getAttribute('aria-label') || '').toLowerCase();
+        
+        let isDirectionMatch = false;
+        if (direction === 'next' && label.includes('next') && !label.includes('previous')) {
+          isDirectionMatch = true;
+        } else if (direction === 'prev' && (label.includes('previous') || label.includes('go back'))) {
+          isDirectionMatch = true;
         }
-      } else {
-        if (label.includes('previous') || label.includes('go back')) {
+
+        if (isDirectionMatch && isElementVisible(button)) {
           targetButton = button;
           break;
         }
       }
+      
+      if (targetButton) break;
+      current = current.parentElement;
     }
 
-    if (targetButton && isElementVisible(targetButton)) {
+    if (targetButton) {
       targetButton.click();
     }
 

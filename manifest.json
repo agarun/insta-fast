@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "Fast navigation on Instagram home feed",
   "permissions": ["storage", "activeTab"],
-  "host_permissions": ["https://www.instagram.com/*"],
+  "host_permissions": ["https://www.instagram.com/*", "https://*.cdninstagram.com/*"],
   "action": {
     "default_popup": "popup.html",
     "default_icon": {
