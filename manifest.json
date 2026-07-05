@@ -2,9 +2,17 @@
   "manifest_version": 3,
   "name": "Instagram Fast Scroll",
   "version": "1.0.0",
-  "description": "Fast navigation on Instagram home feed",
-  "permissions": ["storage", "activeTab"],
-  "host_permissions": ["https://www.instagram.com/*", "https://*.cdninstagram.com/*"],
+  "description": "Fast Instagram navigation and media downloads.",
+  "permissions": ["storage", "activeTab", "downloads"],
+  "host_permissions": [
+    "https://www.instagram.com/*",
+    "https://*.cdninstagram.com/*",
+    "https://*.cdninstagram.net/*",
+    "https://*.fbcdn.net/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "action": {
     "default_popup": "popup.html",
     "default_icon": {
@@ -17,8 +25,7 @@
   "content_scripts": [
     {
       "matches": ["https://www.instagram.com/*"],
-      "js": ["content.js"],
-      "css": ["styles.css"],
+      "js": ["insta-fast.js"],
       "run_at": "document_end"
     }
   ],
