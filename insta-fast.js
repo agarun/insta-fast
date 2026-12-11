@@ -275,35 +275,38 @@
     const target = state.pointer
       ? document.elementFromPoint(state.pointer.x, state.pointer.y)
       : state.hovered;
-    const container = mediaContainer(target) || pageContainer();
-    const media = bestMedia(container, target);
-
+    const media = mediaAtPointer() || bestMedia(mediaContainer(target) || pageContainer(), target);
     if (!media) return;
 
-    const shortcode = findShortcode(container);
-    const author = authorsFor(container);
-    const source = await mediaSource(media, shortcode);
+    const container = mediaContainer(media) || pageContainer();
+    const shortcode = findShortcode(media, container);
+    const item = await mediaInfo(shortcode);
+    const match = item ? matchMediaItem(item, media, shortcode) : null;
+    const source = (match && sourceFromItem(match.node)) || domSource(media);
     if (!source?.url) return;
+
+    const author = (item && authorsFromItem(item)) || authorsFor(container);
 
     chrome.runtime.sendMessage({
       action: 'downloadMedia',
       url: source.url,
-      filename: filenameFor(author, source.ext),
+      filename: filenameFor(author, shortcode, match?.index, source.ext),
     });
   }
 
-  async function mediaSource(media, shortcode) {
+  function mediaAtPointer() {
+    if (!state.pointer) return null;
+    for (const element of document.elementsFromPoint(state.pointer.x, state.pointer.y)) {
+      if (element.matches(SELECTORS.media) && isRealMedia(element)) return element;
+    }
+    return null;
+  }
+
+  function domSource(media) {
     if (media.tagName === 'VIDEO') {
-      if (media.currentSrc && !media.currentSrc.startsWith('blob:')) {
-        return { url: media.currentSrc, ext: 'mp4' };
+      for (const url of [media.currentSrc, media.src]) {
+        if (url && !url.startsWith('blob:')) return { url, ext: 'mp4' };
       }
-      if (media.src && !media.src.startsWith('blob:')) {
-        return { url: media.src, ext: 'mp4' };
-      }
-
-      const apiUrl = await videoFromApi(shortcode);
-      if (apiUrl) return { url: apiUrl, ext: 'mp4' };
-
       if (media.poster) return { url: media.poster, ext: extensionFromUrl(media.poster, 'jpg') };
       return null;
     }
@@ -325,7 +328,7 @@
     return candidates[0]?.url || img.currentSrc || img.src;
   }
 
-  async function videoFromApi(shortcode) {
+  async function mediaInfo(shortcode) {
     if (!shortcode) return null;
 
     const mediaId = shortcodeToMediaId(shortcode);
@@ -341,17 +344,138 @@
       try {
         const response = await fetch(url, { headers, credentials: 'include' });
         if (!response.ok) continue;
-        const text = await response.text();
-        const data = JSON.parse(text);
-        const item = data.items?.[0] || data.graphql?.shortcode_media;
-        const video = item?.video_versions?.[0]?.url || item?.video_url;
-        if (video) return decodeEscapedUrl(video);
+        const data = await response.json();
+        const item = data.items?.[0] || normalizeGraphql(data.graphql?.shortcode_media);
+        if (item) return item;
       } catch (_error) {
-        // Try the next source.
+        continue;
       }
     }
 
     return null;
+  }
+
+  function normalizeGraphql(node) {
+    if (!node) return null;
+    const convert = (entry) => ({
+      video_versions: entry.video_url ? [{ url: entry.video_url }] : undefined,
+      image_versions2: {
+        candidates: (entry.display_resources || [{ src: entry.display_url }]).map((resource) => ({
+          url: resource.src,
+          width: resource.config_width || 0,
+          height: resource.config_height || 0,
+        })),
+      },
+    });
+    return {
+      ...convert(node),
+      user: node.owner,
+      carousel_media: node.edge_sidecar_to_children?.edges.map((edge) => convert(edge.node)),
+    };
+  }
+
+  function matchMediaItem(item, media, shortcode) {
+    const slides = item.carousel_media;
+    if (!slides?.length) return { node: item, index: null };
+
+    if (media.tagName === 'IMG') {
+      const stem = urlStem(media.currentSrc || media.src);
+      const index = slides.findIndex((slide) =>
+        (slide.image_versions2?.candidates || []).some((candidate) => urlStem(candidate.url) === stem),
+      );
+      if (index >= 0) return { node: slides[index], index };
+    }
+
+    const index = slideIndex(media, slides.length, shortcode);
+    if (index !== null) return { node: slides[index], index };
+
+    if (media.tagName === 'VIDEO') {
+      const videos = slides.filter((slide) => slide.video_versions?.length);
+      if (videos.length === 1) return { node: videos[0], index: slides.indexOf(videos[0]) };
+    }
+
+    return null;
+  }
+
+  function slideIndex(media, count, shortcode) {
+    const valid = (index) => Number.isInteger(index) && index >= 0 && index < count;
+
+    const slide = media.closest('li');
+    const offset = parseFloat(slide?.style.transform.match(/translateX\((-?[\d.]+)px\)/)?.[1]);
+    const width = slide?.getBoundingClientRect().width;
+    if (Number.isFinite(offset) && width > 1) {
+      const index = Math.round(offset / width);
+      if (valid(index) && Math.abs(offset - index * width) < 2) return index;
+    }
+
+    const dotIndex = activeDotIndex(slide || media, count);
+    if (valid(dotIndex)) return dotIndex;
+
+    if (shortcode && shortcode === pathShortcode()) {
+      const param = parseInt(new URLSearchParams(location.search).get('img_index'), 10) - 1;
+      if (valid(param)) return param;
+    }
+
+    return null;
+  }
+
+  function activeDotIndex(start, count) {
+    let node = start.parentElement;
+    for (let depth = 0; node && depth < 12; depth += 1, node = node.parentElement) {
+      for (const row of node.querySelectorAll('div')) {
+        const dots = Array.from(row.children);
+        if (dots.length !== count || count < 2) continue;
+        const tiny = dots.every((dot) => {
+          const rect = dot.getBoundingClientRect();
+          return rect.width > 0 && rect.width < 12 && rect.height < 12;
+        });
+        if (!tiny) continue;
+
+        const classCounts = new Map();
+        dots.forEach((dot) => classCounts.set(dot.className, (classCounts.get(dot.className) || 0) + 1));
+        const active = dots.filter((dot) => classCounts.get(dot.className) === 1);
+        if (active.length === 1) return dots.indexOf(active[0]);
+      }
+      if (node.matches(`${SELECTORS.post}, ${SELECTORS.dialog}`)) break;
+    }
+    return null;
+  }
+
+  function sourceFromItem(node) {
+    const video = largest(node.video_versions);
+    if (video?.url) return { url: decodeEscapedUrl(video.url), ext: 'mp4' };
+
+    const image = largest(node.image_versions2?.candidates);
+    if (image?.url) {
+      const url = decodeEscapedUrl(image.url);
+      return { url, ext: extensionFromUrl(url, 'jpg') };
+    }
+
+    return null;
+  }
+
+  function largest(versions) {
+    if (!versions?.length) return null;
+    return versions.reduce((best, version) =>
+      (version.width || 0) * (version.height || 0) > (best.width || 0) * (best.height || 0)
+        ? version
+        : best,
+    );
+  }
+
+  function urlStem(url) {
+    try {
+      return new URL(url, location.href).pathname.split('/').pop();
+    } catch (_error) {
+      return '';
+    }
+  }
+
+  function authorsFromItem(item) {
+    const names = [];
+    addName(names, item.user?.username);
+    for (const user of item.coauthor_producers || []) addName(names, user?.username);
+    return names.length ? names.join('_') : '';
   }
 
   function bestMedia(container, pointerTarget) {
@@ -456,20 +580,38 @@
     if (name && !names.includes(name)) names.push(name);
   }
 
-  function filenameFor(author, ext) {
-    return `${sanitizePart(author)}_${Date.now()}.${ext}`;
+  function filenameFor(author, shortcode, index, ext) {
+    const parts = [sanitizePart(author) || 'instagram'];
+    if (shortcode) {
+      parts.push(sanitizePart(shortcode));
+      if (Number.isInteger(index)) parts.push(String(index + 1));
+    } else {
+      parts.push(String(Date.now()));
+    }
+    return `${parts.join('_')}.${ext}`;
   }
 
-  function findShortcode(container) {
-    const pathMatch = location.pathname.match(/^\/(?:p|reel|tv)\/([^/]+)/);
-    if (pathMatch) return pathMatch[1];
+  function findShortcode(media, container) {
+    const linked = shortcodeFromHref(media?.closest?.('a[href]')?.getAttribute('href'));
+    if (linked) return linked;
+
+    const fromPath = pathShortcode();
+    if (fromPath) return fromPath;
 
     for (const link of container?.querySelectorAll('a[href]') || []) {
-      const match = link.getAttribute('href')?.match(/\/(?:p|reel|tv)\/([^/?#]+)/);
-      if (match) return match[1];
+      const match = shortcodeFromHref(link.getAttribute('href'));
+      if (match) return match;
     }
 
     return null;
+  }
+
+  function pathShortcode() {
+    return location.pathname.match(/^\/(?:[\w.]+\/)?(?:p|reels?|tv)\/([\w-]+)/)?.[1] || null;
+  }
+
+  function shortcodeFromHref(href) {
+    return href?.match(/\/(?:p|reels?|tv)\/([\w-]+)/)?.[1] || null;
   }
 
   function shortcodeToMediaId(shortcode) {
