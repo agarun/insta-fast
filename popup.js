@@ -3,6 +3,7 @@ const DEFAULTS = {
   skipFirstPost: true,
   scrollSlides: true,
   scrollStyle: 'instant',
+  downloadFolder: '',
   hotkeys: {
     toggleExtension: { key: 'k', ctrl: false },
     prevPost: { key: 'e', ctrl: false },
@@ -38,6 +39,7 @@ function render(settings) {
   document.getElementById('skipFirstPost').checked = settings.skipFirstPost;
   document.getElementById('scrollSlides').checked = settings.scrollSlides;
   document.getElementById('scrollStyle').value = settings.scrollStyle;
+  document.getElementById('downloadFolder').value = settings.downloadFolder;
 
   document.getElementById('hotkeys').innerHTML = Object.entries(HOTKEY_LABELS)
     .map(([id, label]) => {
@@ -46,7 +48,7 @@ function render(settings) {
         <div class="row">
           <label for="${id}_key">${label}</label>
           <div class="hotkey">
-            <input id="${id}_key" type="text" maxlength="1" value="${hotkey.key.toUpperCase()}" />
+            <input id="${id}_key" class="key" type="text" maxlength="1" value="${hotkey.key.toUpperCase()}" />
           </div>
         </div>
       `;
@@ -56,8 +58,9 @@ function render(settings) {
 
 function bind() {
   document.body.addEventListener('change', save);
+  document.getElementById('downloadFolder').addEventListener('input', save);
   document.body.addEventListener('keydown', (event) => {
-    if (!event.target.matches('input[type="text"]')) return;
+    if (!event.target.matches('input.key')) return;
 
     event.preventDefault();
     if (event.key === 'Backspace' || event.key === 'Delete') {
@@ -75,6 +78,7 @@ function readSettings() {
     skipFirstPost: document.getElementById('skipFirstPost').checked,
     scrollSlides: document.getElementById('scrollSlides').checked,
     scrollStyle: document.getElementById('scrollStyle').value,
+    downloadFolder: document.getElementById('downloadFolder').value.trim(),
     hotkeys: {},
   };
 

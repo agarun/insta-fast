@@ -69,10 +69,15 @@
         padding: 0 8px;
       }
 
-      input[type='text'] {
+      input.key {
         width: 38px;
         text-align: center;
         text-transform: uppercase;
+      }
+
+      input.folder {
+        width: 92px;
+        padding: 0 8px;
       }
 
       input:focus,
@@ -167,6 +172,17 @@
           <option value="instant">Instant</option>
           <option value="smooth">Smooth</option>
         </select>
+      </div>
+
+      <div class="row">
+        <label for="downloadFolder">Folder</label>
+        <input
+          id="downloadFolder"
+          class="folder"
+          type="text"
+          placeholder="Downloads"
+          title="Subfolder inside your Downloads folder"
+        />
       </div>
 
       <h2>Shortcuts</h2>
